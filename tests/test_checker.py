@@ -25,6 +25,9 @@ class CLITests(unittest.TestCase):
             has_critical_issues=False, summary="AI completed", findings=[]))
         self.ai = self.ai_patch.start()
         self.addCleanup(self.ai_patch.stop)
+        self.hardware_patch = patch("stagelens.cli.check_model", return_value={"rating": "can run, but not optimal"})
+        self.hardware = self.hardware_patch.start()
+        self.addCleanup(self.hardware_patch.stop)
 
     def invoke(self, *args):
         with contextlib.redirect_stdout(io.StringIO()) as output:
@@ -39,6 +42,7 @@ class CLITests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(report["ai_status"], "not needed")
         self.ai.assert_not_called()
+        self.hardware.assert_not_called()
 
     def test_fast_mode_avoids_ollama(self):
         self.stage()
@@ -46,6 +50,7 @@ class CLITests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("--fast", report["ai_status"])
         self.ai.assert_not_called()
+        self.hardware.assert_not_called()
 
     def test_local_critical_short_circuits_inference(self):
         self.stage(b"def broken(\n")
@@ -102,6 +107,12 @@ class CLITests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("repository", report["error"])
 
+    def test_fit_preflight_can_be_overridden(self):
+        self.stage()
+        self.hardware.return_value = {"rating": "cannot run this model"}
+        self.assertEqual(self.invoke("review")[0], 2)
+        self.ai.assert_not_called()
+        self.assertEqual(self.invoke("review", "--skip-hardware-check")[0], 0)
 
     def test_binary_files_are_explicitly_skipped(self):
         self.files.return_value = [StagedFile("asset.bin", "binary", None, True)]
@@ -123,6 +134,7 @@ class CLITests(unittest.TestCase):
             code, report = self.invoke("review")
             self.assertEqual(code, 2)
             self.assertIn("stagelens config", report["error"])
+            self.assertEqual(self.invoke("doctor")[0], 2)
 
 
 

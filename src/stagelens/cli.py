@@ -10,6 +10,7 @@ from rich.console import Console
 from .config import Settings, config_path, load_settings, save_settings
 from .fastchecks import run_checks
 from .gitdiff import GitError, collect_staged
+from .hardware import GIB, check_model
 from .model import ModelError, review_code
 from .schemas import Review
 
@@ -22,8 +23,10 @@ def parser() -> argparse.ArgumentParser:
     review.add_argument("--fast", action="store_true", help="Only regex and staged Python syntax checks; no AI")
     review.add_argument("--fail-on", choices=("critical", "warning", "never"), default="critical")
     review.add_argument("--max-diff-bytes", type=int, default=4000, help="AI input limit (default: 4000)")
+    review.add_argument("--skip-hardware-check", action="store_true", help="Bypass the estimated fit preflight")
     configure = commands.add_parser("config", help="Show settings, or update the supplied values")
-    for command in (review, configure):
+    doctor = commands.add_parser("doctor", help="Estimate whether the selected model fits this device")
+    for command in (review, configure, doctor):
         command.add_argument("--model", help="Ollama model tag (overrides saved model)")
         command.add_argument("--timeout", type=float, help="Ollama HTTP timeout in seconds (default: 120)")
         command.add_argument("--context", type=int, help="Context tokens (default: 8192)")
@@ -38,12 +41,22 @@ def emit(payload: dict, output: str) -> None:
     console = Console(markup=False, highlight=False)
     if "error" in payload and "summary" not in payload:
         console.print(f"Error: {payload['error']}")
+    elif "rating" in payload:
+        required = payload["estimated_required_bytes"]
+        memory = "unknown" if required is None else f"{required / GIB:.1f} GiB"
+        console.print(f"{payload['model']}: {payload['rating']} (estimate)")
+        console.print(f"Required: {memory}; available RAM: {payload['device']['available_ram'] / GIB:.1f} GiB")
+        console.print(f"GPU: {payload['device']['gpu_name']}; source: {payload['source']}")
+        for note in payload["notes"]:
+            console.print(f"- {note}")
     elif "summary" in payload:
         console.print(payload["summary"])
         for item in payload["findings"]:
             location = item["file"] + (f":{item['line']}" if item.get("line") else "")
             console.print(f"[{item['severity']}] {location}: {item['message']}")
         console.print(f"AI review: {payload['ai_status']}")
+        if payload.get("hardware"):
+            console.print(f"Model/device fit: {payload['hardware']['rating']} (estimate)")
         for path in payload.get("skipped_files", []):
             console.print(f"Skipped binary file: {path}")
         if payload.get("error"):
@@ -78,6 +91,11 @@ def review(args, settings: Settings) -> tuple[dict, int]:
                     raise ModelError("No model selected. Run stagelens config --model NAME:TAG, or pass --model NAME:TAG.")
                 if len(diff.encode()) > args.max_diff_bytes:
                     raise ModelError("Diff exceeds --max-diff-bytes; stage fewer changes or increase the limit and --context.")
+                if not args.skip_hardware_check:
+                    report["hardware"] = check_model(settings.model, settings.context, settings.timeout)
+                    if report["hardware"]["rating"] == "cannot run this model":
+                        raise ModelError("Model is estimated not to fit available memory. Run doctor, "
+                                         "choose a smaller model, or override with --skip-hardware-check.")
                 ai = review_code(diff, settings.model, timeout=settings.timeout, context=settings.context)
                 paths = {f.path for f in files if not f.binary}
                 if any(f.file not in paths for f in ai.findings):
@@ -111,6 +129,11 @@ def main(argv: list[str] | None = None) -> int:
             if overrides:
                 save_settings(settings)
             payload, code = {"path": str(config_path()), **settings.model_dump()}, 0
+        elif args.command == "doctor":
+            if settings.model is None:
+                raise ValueError("No model selected. Run stagelens config --model NAME:TAG, or pass --model NAME:TAG.")
+            payload = check_model(settings.model, settings.context, settings.timeout)
+            code = 1 if payload["rating"] == "cannot run this model" else 2 if payload["rating"] == "unknown" else 0
         else:
             payload, code = review(args, settings)
     except ValidationError:
