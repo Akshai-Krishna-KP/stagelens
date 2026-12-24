@@ -1,113 +1,261 @@
-<div align="center">
-
 # StageLens
 
-### Local AI code reviews for your staged Git changes
+**Local code review for your next commit.**
 
-Review staged diffs with Ollama before they become commits.
+StageLens combines fast deterministic checks with local AI review of your
+staged Git changes. Catch potential credentials and Python syntax errors first,
+then ask an Ollama model to inspect the patch for deeper correctness issues.
 
-![Python](https://img.shields.io/badge/python-3.14%2B-blue?logo=python&logoColor=white)
-![AI](https://img.shields.io/badge/AI-Ollama-black?logo=ollama&logoColor=white)
+- Review the Git index, including partially staged files.
+- Search Ollama's live model catalog from a terminal UI.
+- Estimate model memory requirements before running a review.
+- Produce terminal or JSON reports with configurable commit-blocking thresholds.
+- Keep staged source code on your device with local Ollama inference.
 
-</div>
+Repository: [Akshai-Krishna-KP/stagelens](https://github.com/Akshai-Krishna-KP/stagelens).
 
----
+## Installation
 
-## About
+Requires Python 3.14+, Git, and a local Ollama installation for AI reviews.
+Clone the repository and install its dependencies:
 
-`stagelens` is a lightweight command-line code reviewer that checks **staged Git changes** using a locally running [Ollama](https://ollama.com/) model. It prints a concise summary and findings, then returns a failing exit status when critical issues are found.
-
-```text
-Stage changes  →  Review with Ollama  →  See findings  →  Commit or fix
+```bash
+git clone https://github.com/Akshai-Krishna-KP/stagelens.git
+cd stagelens
+uv sync
+uv run stagelens --help
 ```
 
-The model runs locally, and the staged diff is sent to your local Ollama service. The project currently provides a checker script; it does not install a Git hook automatically.
-> This is just a side project and Not made for professional use, at the moment.
+Alternatively, `python -m pip install .` installs the `stagelens` command
+into your active Python environment. There is no automatic hook installation.
 
-## Installation and usage
-
-> **Platform note:** Tested on Linux. Windows compatibility has not been verified.
-
-### Requirements
-
-- Python 3.14 or later
-- Git
-- [Ollama](https://ollama.com/) installed and running
-
-### 1. Start Ollama
-
-If the Ollama service is not already running, start it in a terminal:
+## Quick start
 
 ```bash
 ollama serve
+# In another terminal, search the live catalog and save a model tag:
+uv run stagelens models
+# Download your chosen tag (replace MODEL:TAG with the selection):
+ollama pull MODEL:TAG
+
+uv run stagelens doctor
+
+git add path/to/changed_file.py
+uv run stagelens review
 ```
 
-### 2. Get the project
+`uv run python -m stagelens` also runs a review. Reviews never open the TUI,
+prompt, or download a model. An empty index exits before contacting Ollama or
+inspecting hardware. There is no default model: select one with `models`, save
+one with `config --model NAME:TAG`, or supply `review --model NAME:TAG`.
+Fast local checks work without selecting a model.
+
+## Search models in the terminal
 
 ```bash
-git clone <repository-url>
-cd stagelens
+uv run stagelens models
+uv run stagelens models --query coder
 ```
 
-### 3. Install dependencies
+The Textual TUI searches Ollama's live public catalog, including namespaced
+community models returned by the site. It does not bundle a model list.
+Type a query and press Enter; Tab moves to results, arrow keys navigate, and
+Enter opens a model's available tags. Choose an exact tag and press Enter,
+Ctrl+S, or **Use selected tag** to save it. **More results** loads the next
+search page. Escape returns to model search; Ctrl+Q cancels without saving.
+Cloud-only tags are excluded because review inference runs locally.
 
-Using [uv](https://docs.astral.sh/uv/):
+Search uses Ollama's public HTML search and tag pages, with bounded requests
+and visible loading/error states. It needs internet access and an interactive
+terminal, but does not need a running Ollama service. If the website changes
+or cannot be reached, retry or set a known tag directly using
+`stagelens config --model NAME:TAG`. Selecting a model saves configuration;
+it does not download weights. Existing saved model choices remain valid.
+
+## Commands
 
 ```bash
-uv sync
+# Regex and Python syntax checks only; works without Ollama:
+stagelens review --fast
+
+# Select a model for this invocation:
+stagelens review --model qwen3.5:9b --timeout 180
+
+# Machine-readable results; block on warnings as well as critical findings:
+stagelens review --format json --fail-on warning
+
+# Advisory findings: review errors still return a failing status:
+stagelens review --fail-on never
+
+# Larger patches need both an input limit and sufficient model context:
+stagelens review --max-diff-bytes 16000 --context 32768
+
+# Show configuration, or save supplied settings:
+stagelens config
+stagelens config --model gpt-oss:20b --context 8192 --timeout 120
+
+# Assess the configured model or another candidate without downloading it:
+stagelens doctor
+stagelens doctor --model gpt-oss:20b --format json
 ```
 
-Or using pip:
+Configuration defaults to `~/.config/stagelens/config.json` and respects
+`XDG_CONFIG_HOME`. Existing model-only configurations remain supported.
+When the new configuration is absent, StageLens reads the previous project's
+`~/.config/git-ai-checker/config.json`. Saving settings writes the new location.
+Command flags override saved settings. Malformed configurations produce an
+error; they are never silently replaced. Configuration updates are atomic.
 
-```bash
-python -m pip install .
-```
+### Exit codes
 
-### 4. Review staged changes
+| Code | Review command | Doctor command |
+| --- | --- | --- |
+| `0` | No findings meet the selected failure threshold | Estimated runnable |
+| `1` | Findings meet the selected failure threshold | Estimated insufficient memory |
+| `2` | Git, configuration, Ollama, response, or input-limit error | Unknown size or command error |
+| `130` | Interrupted | Interrupted |
 
-Stage the files you want reviewed, then run the checker from the project directory:
+Default threshold: `critical`. `--fail-on warning` includes critical findings;
+`--fail-on never` makes findings advisory but does not hide failed reviews.
+JSON review reports include `ai_status`, `skipped_files`, and any local findings,
+even when the AI stage fails. Text output also states which checks ran.
 
-```bash
-git add <files>
-stagelens
-```
+## Fast local checks
 
-On first run, select an Ollama model from the interactive list. The checker downloads the selected model if needed and saves your choice to `~/.config/stagelenser/config.json`. The available models are:
+The normal review pipeline runs these before inference:
 
-| Model | Notes |
-| --- | --- |
-| `qwen2.5-coder:3b` | Default selection |
-| `qwen3.5:9b` | Larger model |
-| `gpt-oss:20b` | Larger model |
+- Compiled regex rules inspect **added lines** for private-key headers,
+  GitHub token patterns, AWS access key IDs, and merge-conflict markers.
+- Complete staged `.py` blobs are compiled for syntax checking with the running
+  Python version. Code is never executed, and unstaged edits cannot affect the result.
+- Duplicate matches of the same rule within a file are collapsed. Matched
+  credential text is not included in deterministic findings.
 
-Only staged changes are reviewed. If nothing is staged, the checker exits without reviewing. A critical finding produces a nonzero exit code, which can stop a commit when the checker is used as a Git hook.
+Critical local findings short-circuit inference so you can fix them immediately.
+`--fast` bypasses AI entirely; a clean fast check does not imply an AI review.
+Regex matches are heuristic: fixtures can trigger them, and unknown credential
+formats can be missed. AWS key IDs and conflict markers are warnings; private-key
+headers, token patterns, and Python syntax errors are critical.
 
-### Optional: use as a pre-commit hook
+Binary contents are skipped and their paths reported explicitly. Text files,
+including documentation and lockfiles, remain eligible for AI review. Nothing
+is silently truncated: the default AI diff limit is 4,000 UTF-8 bytes, with a
+separate conservative context budget reserving room for instructions and output.
+Use smaller staged changes or explicitly increase the limits. Collection also
+caps each Git output at 2 MB, combined patch/Python content at 4 MB, and changed
+files at 200. Unresolved index entries fail before review.
 
-The repository does not install a hook automatically. To configure one manually, create `.git/hooks/pre-commit` in your target repository with:
+## Model and device suitability
+
+`doctor` reports one of the three estimated ratings:
+
+- **can run smoothly**: an estimated accelerated-memory fit with 25% headroom.
+- **can run, but not optimal**: estimated CPU fit or limited GPU headroom.
+- **cannot run this model**: insufficient currently available memory under the
+  conservative assumptions below. Freeing memory or lowering context can change it.
+
+Unknown model sizes receive **unknown**, rather than an invented rating.
+The report includes available RAM, physical CPU cores, detected GPU, context size,
+estimated required memory, and the source of the estimate.
+
+Detection uses system RAM (including common Linux cgroup limits), NVIDIA
+`nvidia-smi` when available, and shared memory on Apple Silicon. It considers
+one NVIDIA card rather than assuming multi-GPU pooling. Other GPUs fall back
+to CPU estimates; GPU detection does not prove Ollama driver compatibility.
+Already loaded target-model memory is accounted for when Ollama reports it.
+
+Installed model sizes take precedence over live registry manifest sizes. When
+an uninstalled model is checked, only its manifest is fetched from Ollama's
+public registry; no weights are downloaded. There are no hardcoded model sizes.
+If neither local metadata nor the registry is available, size is reported as
+unknown. Installed models can still be assessed offline. The memory
+budget is weights × 1.15, plus 0.5 GiB runtime overhead and estimated FP16 KV
+cache. Suitable attention metadata supplies a KV approximation; otherwise the
+fallback is 1 GiB per 4,096 context tokens. Hybrid architectures, quantization,
+and backend implementations can differ substantially. Shared Apple memory is
+never added to RAM a second time. Split CPU/GPU offload and swap are not assumed.
+
+This is a **capacity estimate, not a speed benchmark or a guarantee**. Thermal
+limits, memory bandwidth, other workloads, accelerator support, and model details
+affect actual performance. CPU-only fits are conservatively rated not optimal.
+Missing Ollama metadata and registry failures are disclosed. A registry size
+supports a rough pre-download estimate, while installed attention metadata can
+improve the context-memory estimate. Tags and artifacts can change.
+
+Full reviews run this preflight and stop when the estimate says the model
+cannot fit. `--skip-hardware-check` overrides that estimate; actual loading may
+still fail. It does not bypass response validation or allow cloud models.
+
+## AI reliability and privacy
+
+Ollama receives a JSON schema; Pydantic validates returned types, severities,
+required fields, and agreement between critical findings and the summary flag.
+Findings naming files outside the staged patch are rejected. Truncated responses,
+invalid JSON, missing models, and timeouts are errors rather than clean reviews.
+[Ollama structured outputs](https://docs.ollama.com/capabilities/structured-outputs)
+provides the schema mechanism.
+
+The client connects explicitly to `127.0.0.1:11434`, ignoring `OLLAMA_HOST` and
+HTTP proxy variables. Cloud-backed model metadata and `:cloud` tags are rejected.
+Use a local model; the project does not support remote Ollama inference servers.
+Catalog searches send the search query to `ollama.com`; hardware checks may
+send an uninstalled model's name/tag to `registry.ollama.ai`. Staged diffs are
+sent only to the local inference service, never to those catalog endpoints.
+Diffs are labeled untrusted data in the prompt and no tools or code execution
+are offered to the model. Prompt instructions are a mitigation, not proof of
+resistance to prompt injection. AI findings can be incorrect or miss bugs;
+keep conventional tests, linters, and human review in your workflow.
+
+## Optional pre-commit hook
+
+After installing the command into an environment available to Git, create
+`.git/hooks/pre-commit` in the repository you want to review:
 
 ```sh
 #!/bin/sh
-python /path/to/stagelens/checker.py
+exec /absolute/path/to/venv/bin/stagelens review
 ```
 
-Replace the path with the location of this project, then make the hook executable:
+Make it executable with `chmod +x .git/hooks/pre-commit`. The hook reviews that
+repository's staged snapshot, including when invoked from a subdirectory.
+It does not stage files, modify source, or create commits.
+
+## Development and tests
 
 ```bash
-chmod +x .git/hooks/pre-commit
+uv sync --locked
+uv run python -m unittest discover -s tests -v
+uv build
 ```
 
-## Roadmap
+Tests use Python's standard-library `unittest`, temporary Git repositories, and
+mocked Ollama responses. They do not download models or touch personal settings.
+They cover staged versus unstaged content, literal paths, deleted/binary files,
+CLI thresholds, schema failures, service errors, and model memory estimates.
 
-- [ ] Add a setup command to install and manage the pre-commit hook.
-- [ ] Align Python and dependency requirements between package metadata and runtime checks.
-- [ ] Improve configuration validation and Ollama error reporting.
-- [ ] Support choosing or changing the model from the command line.
-- [ ] Add tests for diff collection, model responses, and commit-blocking behavior.
-- [ ] Verify and document Windows and other platform support.
-- [ ] Add more features
+## Project layout
 
----
-<div align="center">
-Made by Akshai Krishna KP
-</div>
+The project uses uv's build backend (`uv_build`) and a `src/` package layout:
+
+```text
+pyproject.toml             # metadata, dependencies, command entry point
+uv.lock                    # reproducible dependency resolution
+src/stagelens/
+    __init__.py
+    __main__.py            # python -m stagelens
+    cli.py                 # command orchestration
+    config.py              # persisted settings
+    catalog.py             # live search, tags, and manifest metadata
+    tui.py                 # interactive model browser
+    gitdiff.py             # staged Git snapshots
+    fastchecks.py          # deterministic checks
+    model.py               # local Ollama inference
+    schemas.py             # validated review contracts
+    hardware.py            # device-fit estimates
+tests/                     # unittest, HTTP fixtures, headless TUI tests
+```
+
+Run commands through `uv run` or install the package; the previous root-level
+`checker.py` script has been replaced by the CLI and module entry points.
+The headless TUI tests exercise keyboard search, tag selection, pagination,
+back navigation, cancellation, and recovery from network errors.
