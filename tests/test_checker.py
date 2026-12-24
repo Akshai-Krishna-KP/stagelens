@@ -28,6 +28,9 @@ class CLITests(unittest.TestCase):
         self.hardware_patch = patch("stagelens.cli.check_model", return_value={"rating": "can run, but not optimal"})
         self.hardware = self.hardware_patch.start()
         self.addCleanup(self.hardware_patch.stop)
+        self.client_patch = patch("stagelens.cli.OllamaClient")
+        self.api = self.client_patch.start().return_value.__enter__.return_value
+        self.addCleanup(self.client_patch.stop)
 
     def invoke(self, *args):
         with contextlib.redirect_stdout(io.StringIO()) as output:
@@ -64,7 +67,7 @@ class CLITests(unittest.TestCase):
         code, report = self.invoke("review", "--model", "selected:tag", "--timeout", "15", "--context", "16384")
         self.assertEqual(code, 0)
         self.assertEqual(self.ai.call_args.args[1], "selected:tag")
-        self.assertEqual(self.ai.call_args.kwargs, {"timeout": 15.0, "context": 16384})
+        self.assertEqual(self.ai.call_args.kwargs, {"timeout": 15.0, "context": 16384, "api": self.api})
         self.assertEqual(report["ai_status"], "completed")
 
     def test_ai_critical_and_never_threshold(self):
@@ -164,13 +167,11 @@ class ConfigurationTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.path = Path(self.directory.name) / "config.json"
-        self.patch = patch("stagelens.config.config_path", return_value=self.path)
+        self.legacy = Path(self.directory.name) / "legacy" / "config.json"
+        self.patch = patch("stagelens.config.config_path", side_effect=lambda project="stagelens":
+                           self.path if project == "stagelens" else self.legacy)
         self.patch.start()
         self.addCleanup(self.patch.stop)
-        self.legacy = Path(self.directory.name) / "legacy" / "config.json"
-        legacy_patch = patch("stagelens.config.legacy_config_path", return_value=self.legacy)
-        legacy_patch.start()
-        self.addCleanup(legacy_patch.stop)
 
     def test_missing_config_has_defaults_without_writing(self):
         self.assertEqual(load_settings(), Settings())

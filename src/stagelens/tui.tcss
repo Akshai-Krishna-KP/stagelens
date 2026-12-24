@@ -1,0 +1,49 @@
+Screen {
+    padding: 0 2;
+    background: ansi_default;
+    color: $foreground;
+}
+Header, Footer { background: ansi_default; color: $primary; }
+#intro { height: auto; margin: 1 0; }
+#query {
+    margin-bottom: 1;
+    background: ansi_default;
+    border: tall $border-blurred;
+}
+#query:focus { border: tall $primary; background-tint: transparent; }
+#query > .input--cursor { background: $primary; color: $background; }
+#results {
+    height: 1fr;
+    background: ansi_default;
+    background-tint: transparent;
+    scrollbar-background: ansi_default;
+    scrollbar-background-hover: ansi_default;
+    scrollbar-background-active: ansi_default;
+    scrollbar-corner-color: ansi_default;
+    scrollbar-color: $secondary;
+    scrollbar-color-hover: $primary;
+    scrollbar-color-active: $primary;
+}
+#results:focus { background-tint: transparent; }
+#results > .datatable--header {
+    background: ansi_default;
+    background-tint: transparent;
+    color: $primary;
+    text-style: bold;
+}
+#results > .datatable--cursor { background: $secondary; color: $foreground; }
+#results:focus > .datatable--cursor { background: $primary; color: $background; }
+#results > .datatable--hover { background: $secondary; color: $foreground; }
+#status { height: auto; min-height: 2; margin: 1 0; color: $primary; }
+#buttons { height: auto; margin-bottom: 1; }
+Button {
+    margin-right: 1;
+    background: ansi_default;
+    color: $primary;
+    border: tall $secondary;
+}
+Button:focus { border: tall $primary; background-tint: transparent; }
+Button:hover { background: $primary; color: $background; border: tall $primary; }
+Button:disabled { color: $secondary; }
+#use { background: $primary; color: $background; border: tall $primary; }
+#use:disabled { background: ansi_default; color: $secondary; }

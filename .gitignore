@@ -1,9 +1,5 @@
 .venv/
-.venv/*
 .idea/
 __pycache__/
 dist/
-git_ai_check.egg-info
-stagelens.egg-info/
-
-test.py
+*.egg-info/

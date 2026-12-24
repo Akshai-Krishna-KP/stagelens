@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from stagelens.hardware import Device, GIB, assess_device, estimate_memory, model_details
 from stagelens.catalog import CatalogError
+from stagelens.ollama import ModelError
 
 
 class HardwareTests(unittest.TestCase):
@@ -39,14 +40,14 @@ class HardwareTests(unittest.TestCase):
         self.assertGreater(estimate_memory(GIB, 16384, {})[0], estimate_memory(GIB, 4096, {})[0])
 
     def test_unavailable_metadata_leaves_size_unknown(self):
-        with patch("stagelens.hardware.client") as mocked, patch("stagelens.hardware.CatalogClient") as catalog:
-            mocked.return_value.list.side_effect = ConnectionError("offline")
+        with patch("stagelens.hardware.OllamaClient") as mocked, patch("stagelens.hardware.CatalogClient") as catalog:
+            mocked.return_value.__enter__.return_value.models.side_effect = ModelError("offline")
             catalog.return_value.model_size.side_effect = CatalogError("offline")
             self.assertIsNone(model_details("unknown:tag", 5)["weights"])
 
     def test_arbitrary_model_uses_live_manifest(self):
-        with patch("stagelens.hardware.client") as mocked, patch("stagelens.hardware.CatalogClient") as catalog:
-            mocked.return_value.list.return_value.models = []
+        with patch("stagelens.hardware.OllamaClient") as mocked, patch("stagelens.hardware.CatalogClient") as catalog:
+            mocked.return_value.__enter__.return_value.models.return_value = []
             catalog.return_value.model_size.return_value = 3 * GIB
             details = model_details("arbitrary:tag", 5)
             self.assertEqual(details["weights"], 3 * GIB)

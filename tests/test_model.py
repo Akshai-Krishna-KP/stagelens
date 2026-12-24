@@ -2,20 +2,16 @@ import json
 import unittest
 from unittest.mock import patch
 
-import httpx
-import ollama
-
 from stagelens.model import ModelError, review_code
 
 
 class ModelTests(unittest.TestCase):
     def setUp(self):
-        self.mock = patch("stagelens.model.client")
-        self.api = self.mock.start().return_value
+        self.mock = patch("stagelens.model.OllamaClient")
+        self.api = self.mock.start().return_value.__enter__.return_value
         self.addCleanup(self.mock.stop)
-        self.show_patch = patch("stagelens.model.show_model", return_value={})
-        self.show = self.show_patch.start()
-        self.addCleanup(self.show_patch.stop)
+        self.show = self.api.show
+        self.show.return_value = {}
         self.valid = {"has_critical_issues": False, "summary": "No issues", "findings": []}
         self.api.chat.return_value = {"message": {"content": json.dumps(self.valid)}}
 
@@ -41,13 +37,6 @@ class ModelTests(unittest.TestCase):
         with self.assertRaises(ModelError) as caught:
             review_code("diff", "test:tag")
         self.assertNotIn("secret-value", str(caught.exception))
-
-    def test_timeout_and_connection_failures(self):
-        for error in (httpx.ReadTimeout("slow"), ConnectionError("offline"),
-                      ollama.ResponseError("missing", status_code=404)):
-            self.api.chat.side_effect = error
-            with self.assertRaises(ModelError):
-                review_code("diff", "test:tag")
 
     def test_oversized_diff_does_not_contact_ollama(self):
         with self.assertRaisesRegex(ModelError, "context budget"):

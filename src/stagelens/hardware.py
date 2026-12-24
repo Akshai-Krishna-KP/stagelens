@@ -4,11 +4,13 @@ import platform
 import subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from contextlib import nullcontext
 
 import psutil
 
-from .model import ModelError, client, show_model
 from .catalog import CatalogClient, CatalogError
+from .model_names import is_cloud_tag, normalize_name, split_model
+from .ollama import CloudModelError, ModelError, OllamaClient
 
 GIB = 1024 ** 3
 
@@ -63,40 +65,37 @@ def detect_device() -> Device:
     return device
 
 
-def normalize_name(name: str) -> str:
-    return name if ":" in name.rsplit("/", 1)[-1] else name + ":latest"
-
-
-def model_details(name: str, timeout: float) -> dict:
+def model_details(name: str, timeout: float, *, api: OllamaClient | None = None) -> dict:
     """Use actual installed sizes where possible; never download or load a model."""
-    if name.endswith(":cloud"):
-        raise ModelError("Cloud-backed models are unsupported; choose a local model tag.")
+    if is_cloud_tag(split_model(name)[1]):
+        raise CloudModelError("Cloud-backed models are unsupported; choose a local model tag.")
     result = {"weights": None, "source": "unknown",
               "installed": False, "info": {}, "ram_resident": 0, "vram_resident": 0,
               "notes": []}
-    api = client(min(timeout, 5))
+    metadata_timeout = min(timeout, 5)
+    target = normalize_name(name)
     try:
-        for item in api.list().models:
-            if normalize_name(item.model or "") == normalize_name(name):
-                result.update(weights=item.size, source="installed model size", installed=True)
-                break
-        if result["installed"]:
-            detail = show_model(name, min(timeout, 5))
-            result["info"] = detail.get("model_info", {})
-            for running in api.ps().models:
-                if normalize_name(running.model or "") == normalize_name(name):
-                    vram = running.size_vram or 0
-                    result["ram_resident"] = max(0, (running.size or 0) - vram)
-                    result["vram_resident"] = vram
+        with nullcontext(api) if api is not None else OllamaClient(metadata_timeout) as connection:
+            for item in connection.models(timeout=metadata_timeout):
+                if normalize_name(item.get("model") or item["name"]) == target:
+                    result.update(weights=item.get("size", 0), source="installed model size", installed=True)
                     break
-    except ModelError:
+            if result["installed"]:
+                result["info"] = connection.show(name, timeout=metadata_timeout).get("model_info", {})
+                for running in connection.models(running=True, timeout=metadata_timeout):
+                    if normalize_name(running.get("model") or running["name"]) == target:
+                        vram = running.get("size_vram", 0)
+                        result["ram_resident"] = max(0, running.get("size", 0) - vram)
+                        result["vram_resident"] = vram
+                        break
+    except CloudModelError:
         raise
-    except Exception:
+    except (ModelError, ValueError) as exc:
         # A report is useful offline; expose uncertainty instead of pretending success.
-        result["notes"].append("Ollama metadata unavailable; installed size/residency may be unknown.")
+        result["notes"].append(f"Ollama metadata unavailable: {exc}")
     if not result["weights"]:
         try:
-            result["weights"] = CatalogClient(timeout=min(timeout, 5)).model_size(name)
+            result["weights"] = CatalogClient(timeout=metadata_timeout).model_size(name)
             result["source"] = "live Ollama manifest"
         except CatalogError as exc:
             result["notes"].append(str(exc))
@@ -110,16 +109,14 @@ def estimate_memory(weights: int, context: int, info: dict) -> tuple[int, str]:
     heads = info.get(f"{family}.attention.head_count")
     kv_heads = info.get(f"{family}.attention.head_count_kv")
     embedding = info.get(f"{family}.embedding_length")
+    kv_bytes = int(GIB * context / 4096)
+    method = "fallback: 1 GiB KV memory per 4096 tokens"
     if all(isinstance(x, int) and x > 0 for x in (layers, heads, kv_heads, embedding)):
         key = info.get(f"{family}.attention.key_length", embedding // heads)
         value = info.get(f"{family}.attention.value_length", embedding // heads)
         if isinstance(key, int) and isinstance(value, int) and key > 0 and value > 0:
             kv_bytes = context * layers * kv_heads * (key + value) * 2
             method = "FP16 KV estimate from model metadata (hybrid architectures may differ)"
-        else:
-            kv_bytes, method = int(GIB * context / 4096), "fallback: 1 GiB KV memory per 4096 tokens"
-    else:
-        kv_bytes, method = int(GIB * context / 4096), "fallback: 1 GiB KV memory per 4096 tokens"
     return int(weights * 1.15 + 0.5 * GIB + kv_bytes), method
 
 
@@ -164,5 +161,6 @@ def assess_device(device: Device, details: dict, context: int) -> dict:
     return report
 
 
-def check_model(name: str, context: int = 8192, timeout: float = 5) -> dict:
-    return {"model": name, **assess_device(detect_device(), model_details(name, timeout), context)}
+def check_model(name: str, context: int = 8192, timeout: float = 5,
+                *, api: OllamaClient | None = None) -> dict:
+    return {"model": name, **assess_device(detect_device(), model_details(name, timeout, api=api), context)}

@@ -7,17 +7,19 @@ import sys
 from pydantic import ValidationError
 from rich.console import Console
 
+from . import __version__
 from .config import Settings, config_path, load_settings, save_settings
 from .fastchecks import run_checks
 from .gitdiff import GitError, collect_staged
 from .hardware import GIB, check_model
-from .model import ModelError, review_code
+from .model import review_code
+from .ollama import ModelError, OllamaClient
 from .schemas import Review
 
 
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(description="Review staged Git changes with local checks and Ollama.")
-    root.add_argument("--version", action="version", version="stagelens 0.1.0")
+    root.add_argument("--version", action="version", version=f"stagelens {__version__}")
     commands = root.add_subparsers(dest="command", required=True)
     review = commands.add_parser("review", help="Review the index; never prompts or downloads models")
     review.add_argument("--fast", action="store_true", help="Only regex and staged Python syntax checks; no AI")
@@ -29,10 +31,11 @@ def parser() -> argparse.ArgumentParser:
     models = commands.add_parser("models", help="Search Ollama's live catalog in an interactive TUI")
     models.add_argument("--query", default="", help="Initial model search text")
     models.set_defaults(format="text", model=None, timeout=None, context=None)
+    defaults = Settings()
     for command in (review, configure, doctor):
         command.add_argument("--model", help="Ollama model tag (overrides saved model)")
-        command.add_argument("--timeout", type=float, help="Ollama HTTP timeout in seconds (default: 120)")
-        command.add_argument("--context", type=int, help="Context tokens (default: 8192)")
+        command.add_argument("--timeout", type=float, help=f"Ollama HTTP timeout in seconds (default: {defaults.timeout:g})")
+        command.add_argument("--context", type=int, help=f"Context tokens (default: {defaults.context})")
         command.add_argument("--format", choices=("text", "json"), default="text")
     return root
 
@@ -42,9 +45,7 @@ def emit(payload: dict, output: str) -> None:
         print(json.dumps(payload, ensure_ascii=True))
         return
     console = Console(markup=False, highlight=False)
-    if "error" in payload and "summary" not in payload:
-        console.print(f"Error: {payload['error']}")
-    elif "rating" in payload:
+    if "rating" in payload:
         required = payload["estimated_required_bytes"]
         memory = "unknown" if required is None else f"{required / GIB:.1f} GiB"
         console.print(f"{payload['model']}: {payload['rating']} (estimate)")
@@ -62,10 +63,16 @@ def emit(payload: dict, output: str) -> None:
             console.print(f"Model/device fit: {payload['hardware']['rating']} (estimate)")
         for path in payload.get("skipped_files", []):
             console.print(f"Skipped binary file: {path}")
-        if payload.get("error"):
-            console.print(f"Error: {payload['error']}")
-    else:
+    elif "error" not in payload:
         console.print(json.dumps(payload, indent=2))
+    if payload.get("error"):
+        console.print(f"Error: {payload['error']}")
+
+
+def require_model(settings: Settings) -> str:
+    if settings.model is None:
+        raise ValueError("No model selected. Run stagelens models, or pass --model NAME:TAG.")
+    return settings.model
 
 
 def review(args, settings: Settings) -> tuple[dict, int]:
@@ -73,9 +80,8 @@ def review(args, settings: Settings) -> tuple[dict, int]:
         raise ValueError("--max-diff-bytes must be greater than zero.")
     files = collect_staged()
     findings = run_checks(files)
-    report = Review(has_critical_issues=any(f.severity == "CRITICAL" for f in findings),
-                    summary="Local checks completed.", findings=findings).model_dump()
-    report.update(ai_status="not requested", skipped_files=[f.path for f in files if f.binary],
+    report = Review.from_findings("Local checks completed.", findings).model_dump()
+    report.update(skipped_files=[f.path for f in files if f.binary],
                   model=settings.model, hardware=None)
     if not files:
         report.update(summary="No staged changes to review.", ai_status="not needed")
@@ -90,24 +96,20 @@ def review(args, settings: Settings) -> tuple[dict, int]:
             report["ai_status"] = "skipped: only binary changes; content was not reviewed"
         else:
             try:
-                if settings.model is None:
-                    raise ModelError("No model selected. Run stagelens models, or pass --model NAME:TAG.")
+                name = require_model(settings)
                 if len(diff.encode()) > args.max_diff_bytes:
                     raise ModelError("Diff exceeds --max-diff-bytes; stage fewer changes or increase the limit and --context.")
-                if not args.skip_hardware_check:
-                    report["hardware"] = check_model(settings.model, settings.context, settings.timeout)
-                    if report["hardware"]["rating"] == "cannot run this model":
-                        raise ModelError("Model is estimated not to fit available memory. Run doctor, "
-                                         "choose a smaller model, or override with --skip-hardware-check.")
-                ai = review_code(diff, settings.model, timeout=settings.timeout, context=settings.context)
+                with OllamaClient(settings.timeout) as api:
+                    if not args.skip_hardware_check:
+                        report["hardware"] = check_model(name, settings.context, settings.timeout, api=api)
+                        if report["hardware"]["rating"] == "cannot run this model":
+                            raise ModelError("Model is estimated not to fit available memory. Run doctor, "
+                                             "choose a smaller model, or override with --skip-hardware-check.")
+                    ai = review_code(diff, name, timeout=settings.timeout, context=settings.context, api=api)
                 paths = {f.path for f in files if not f.binary}
                 if any(f.file not in paths for f in ai.findings):
                     raise ModelError("Model returned a finding for a file outside the staged diff.")
-                merged = findings + ai.findings
-                report.update(Review(
-                    has_critical_issues=any(f.severity == "CRITICAL" for f in merged),
-                    summary=ai.summary, findings=merged,
-                ).model_dump())
+                report.update(Review.from_findings(ai.summary, findings + ai.findings).model_dump())
                 report["ai_status"] = "completed"
             except (ModelError, ValueError) as exc:
                 report.update(ai_status="failed", error=str(exc))
@@ -127,7 +129,7 @@ def main(argv: list[str] | None = None) -> int:
         saved = load_settings()
         overrides = {key: getattr(args, key) for key in ("model", "timeout", "context")
                      if getattr(args, key) is not None}
-        settings = Settings.model_validate({**saved.model_dump(), **overrides})
+        settings = saved.with_overrides(**overrides)
         if args.command == "config":
             if overrides:
                 save_settings(settings)
@@ -140,7 +142,7 @@ def main(argv: list[str] | None = None) -> int:
 
             selected = browse_models(args.query)
             if selected is not None:
-                settings = Settings.model_validate({**settings.model_dump(), "model": selected})
+                settings = settings.with_overrides(model=selected)
                 save_settings(settings)
                 payload = {"model": selected, "path": str(config_path()),
                            "next_step": f"Install if needed: ollama pull {selected}"}
@@ -148,9 +150,7 @@ def main(argv: list[str] | None = None) -> int:
                 payload = {"status": "Model selection cancelled; configuration unchanged."}
             code = 0
         elif args.command == "doctor":
-            if settings.model is None:
-                raise ValueError("No model selected. Run stagelens models, or pass --model NAME:TAG.")
-            payload = check_model(settings.model, settings.context, settings.timeout)
+            payload = check_model(require_model(settings), settings.context, settings.timeout)
             code = 1 if payload["rating"] == "cannot run this model" else 2 if payload["rating"] == "unknown" else 0
         else:
             payload, code = review(args, settings)
@@ -163,7 +163,3 @@ def main(argv: list[str] | None = None) -> int:
         payload, code = {"error": "Interrupted."}, 130
     emit(payload, args.format)
     return code
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

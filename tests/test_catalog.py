@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 import httpx
 
-from stagelens.catalog import CatalogClient, CatalogError, CatalogParser
+from stagelens.catalog import CatalogClient, CatalogError
 
 SEARCH = b'''<html><a href="/search">Models</a>
 <a href="/library/test-coder"><h2>test-coder</h2><p>A &amp; B coding model.</p></a>

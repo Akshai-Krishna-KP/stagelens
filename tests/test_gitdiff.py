@@ -79,3 +79,12 @@ class RepositoryTests(unittest.TestCase):
         Path("link.py").symlink_to("missing-target.py")
         self.git("add", "link.py")
         self.assertIsNone(collect_staged()[0].content)
+
+    def test_multiple_python_blobs_keep_literal_paths_and_staged_contents(self):
+        for name in ("one/[sample].py", "two/sample.py", "other.py"):
+            self.stage(name, b"answer = 42\n")
+            Path(name).write_text("def broken(\n")
+        files = collect_staged()
+        self.assertEqual(len(files), 3)
+        self.assertTrue(all(item.content == b"answer = 42\n" for item in files))
+        self.assertEqual(run_checks(files), [])

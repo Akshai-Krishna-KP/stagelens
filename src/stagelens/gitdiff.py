@@ -55,30 +55,29 @@ def collect_staged() -> list[StagedFile]:
         base = run("hash-object", "-t", "tree", "--stdin", input_data=b"").decode().strip()
     common = ("diff", "--no-ext-diff", "--no-textconv", "--no-renames", base, tree)
     stats = run(*common, "--numstat", "-z").split(b"\0")
-    records = [record for record in stats if record]
+    records = [record.split(b"\t", 2) for record in stats if record]
     if len(records) > 200:
         raise GitError("More than 200 staged files; stage a smaller change.")
     files = []
     total = 0
-    for record in records:
-        added, removed, raw_path = record.split(b"\t", 2)
+    python_paths = [os.fsdecode(path) for _, _, path in records if path.endswith(b".py")]
+    blobs = {}
+    if python_paths:
+        for entry in run("ls-tree", "-z", tree, "--", *python_paths).split(b"\0"):
+            if entry.startswith((b"100644 ", b"100755 ")):
+                metadata, path = entry.split(b"\t", 1)
+                blobs[os.fsdecode(path)] = metadata.split()[2].decode()
+    for added, removed, raw_path in records:
         path = os.fsdecode(raw_path)
         binary = added == b"-" or removed == b"-"
         patch = run(*common, "--no-color", "--unified=3", "--", path).decode(
             "utf-8", errors="replace"
         )
         content = None
-        if path.endswith(".py") and not binary:
-            exists = run("ls-tree", "-z", tree, "--", path)
-            if exists.startswith((b"100644 ", b"100755 ")):
-                content = run("cat-file", "blob", f"{tree}:{path}")
+        if path in blobs and not binary:
+            content = run("cat-file", "blob", blobs[path])
         total += len(patch.encode("utf-8")) + len(content or b"")
         if total > 4_000_000:
             raise GitError("Staged review exceeds 4 MB; stage a smaller change.")
         files.append(StagedFile(path, patch, content, binary))
     return files
-
-
-def get_git_diff() -> str:
-    """Compatibility helper returning the complete staged patch."""
-    return "\n".join(item.patch for item in collect_staged())

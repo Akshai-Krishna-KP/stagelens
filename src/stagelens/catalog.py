@@ -1,14 +1,15 @@
 """Live public Ollama catalog discovery and model-manifest metadata."""
 
-import re
+import json
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import httpx
 
-MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)?")
-TAG_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+from . import __version__
+from .model_names import is_cloud_tag, repository
+from .model_names import split_model as parse_model
 
 
 class CatalogError(RuntimeError):
@@ -28,11 +29,10 @@ class SearchPage:
 
 
 def split_model(value: str) -> tuple[str, str]:
-    name, separator, tag = value.partition(":")
-    tag = tag if separator else "latest"
-    if not MODEL_NAME.fullmatch(name) or not TAG_NAME.fullmatch(tag):
-        raise CatalogError("Invalid Ollama model name or tag.")
-    return name, tag
+    try:
+        return parse_model(value)
+    except ValueError as exc:
+        raise CatalogError(str(exc)) from exc
 
 
 class CatalogParser(HTMLParser):
@@ -69,7 +69,7 @@ class CatalogParser(HTMLParser):
             if self.family is not None:
                 if family != self.family or ":" not in name:
                     return
-                if model_tag == "cloud" or model_tag.endswith("-cloud"):
+                if is_cloud_tag(model_tag):
                     return
             elif ":" in name:
                 return
@@ -100,7 +100,7 @@ class CatalogClient:
     def _get(self, url: str, **kwargs) -> bytes:
         try:
             with httpx.stream("GET", url, timeout=self.timeout,
-                              headers={"User-Agent": "stagelens/0.1.0"},
+                              headers={"User-Agent": f"stagelens/{__version__}"},
                               follow_redirects=True, **kwargs) as response:
                 response.raise_for_status()
                 chunks = bytearray()
@@ -127,8 +127,7 @@ class CatalogClient:
         name, _ = split_model(family)
         if ":" in family:
             raise CatalogError("Choose a model family before browsing its tags.")
-        path = f"library/{name}" if "/" not in name else name
-        document = self._get(f"https://ollama.com/{path}/tags")
+        document = self._get(f"https://ollama.com/{repository(name)}/tags")
         parser = CatalogParser(family=name)
         parser.feed(document.decode("utf-8", errors="replace"))
         if not parser.entries:
@@ -137,20 +136,22 @@ class CatalogClient:
 
     def model_size(self, model: str) -> int:
         """Read manifest sizes; no model weights are downloaded."""
-        import json
-
         name, tag = split_model(model)
-        if tag == "cloud" or tag.endswith("-cloud"):
+        if is_cloud_tag(tag):
             raise CatalogError("Choose a local model tag.")
-        repository = f"library/{name}" if "/" not in name else name
-        document = self._get(f"https://registry.ollama.ai/v2/{repository}/manifests/{tag}")
+        document = self._get(f"https://registry.ollama.ai/v2/{repository(name)}/manifests/{tag}")
         try:
             layers = json.loads(document)["layers"]
             if not isinstance(layers, list) or not layers:
                 raise ValueError
-            sizes = [layer["size"] for layer in layers]
-            if not all(type(size) is int and size >= 0 for size in sizes) or not sum(sizes):
+            total = 0
+            for layer in layers:
+                size = layer["size"]
+                if type(size) is not int or size < 0:
+                    raise ValueError
+                total += size
+            if not total:
                 raise ValueError
-            return sum(sizes)
+            return total
         except (ValueError, KeyError, TypeError) as exc:
             raise CatalogError("Ollama returned an invalid model manifest; size is unknown.") from exc

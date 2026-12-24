@@ -199,6 +199,11 @@ invalid JSON, missing models, and timeouts are errors rather than clean reviews.
 [Ollama structured outputs](https://docs.ollama.com/capabilities/structured-outputs)
 provides the schema mechanism.
 
+Local model discovery, hardware preflight, and review requests share one
+connection-pooled HTTP client. Model metadata is cached only for that review,
+so preflight and inference do not fetch it twice. Service responses are limited
+to 2 MB; no Ollama Python SDK is required.
+
 The client connects explicitly to `127.0.0.1:11434`, ignoring `OLLAMA_HOST` and
 HTTP proxy variables. Cloud-backed model metadata and `:cloud` tags are rejected.
 Use a local model; the project does not support remote Ollama inference servers.
@@ -251,9 +256,12 @@ src/stagelens/
     config.py              # persisted settings
     catalog.py             # live search, tags, and manifest metadata
     tui.py                 # interactive model browser
+    tui.tcss               # red, terminal-transparent TUI styles
     gitdiff.py             # staged Git snapshots
     fastchecks.py          # deterministic checks
     model.py               # local Ollama inference
+    ollama.py              # shared HTTP transport and request-scoped metadata
+    model_names.py         # shared model/tag naming rules
     schemas.py             # validated review contracts
     hardware.py            # device-fit estimates
 tests/                     # unittest, HTTP fixtures, headless TUI tests
