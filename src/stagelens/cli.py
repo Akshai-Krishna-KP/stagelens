@@ -26,6 +26,9 @@ def parser() -> argparse.ArgumentParser:
     review.add_argument("--skip-hardware-check", action="store_true", help="Bypass the estimated fit preflight")
     configure = commands.add_parser("config", help="Show settings, or update the supplied values")
     doctor = commands.add_parser("doctor", help="Estimate whether the selected model fits this device")
+    models = commands.add_parser("models", help="Search Ollama's live catalog in an interactive TUI")
+    models.add_argument("--query", default="", help="Initial model search text")
+    models.set_defaults(format="text", model=None, timeout=None, context=None)
     for command in (review, configure, doctor):
         command.add_argument("--model", help="Ollama model tag (overrides saved model)")
         command.add_argument("--timeout", type=float, help="Ollama HTTP timeout in seconds (default: 120)")
@@ -88,7 +91,7 @@ def review(args, settings: Settings) -> tuple[dict, int]:
         else:
             try:
                 if settings.model is None:
-                    raise ModelError("No model selected. Run stagelens config --model NAME:TAG, or pass --model NAME:TAG.")
+                    raise ModelError("No model selected. Run stagelens models, or pass --model NAME:TAG.")
                 if len(diff.encode()) > args.max_diff_bytes:
                     raise ModelError("Diff exceeds --max-diff-bytes; stage fewer changes or increase the limit and --context.")
                 if not args.skip_hardware_check:
@@ -129,9 +132,24 @@ def main(argv: list[str] | None = None) -> int:
             if overrides:
                 save_settings(settings)
             payload, code = {"path": str(config_path()), **settings.model_dump()}, 0
+        elif args.command == "models":
+            if not sys.stdin.isatty() or not sys.stdout.isatty():
+                raise ValueError("Model search needs an interactive terminal. "
+                                 "Use stagelens config --model NAME:TAG in scripts.")
+            from .tui import browse_models
+
+            selected = browse_models(args.query)
+            if selected is not None:
+                settings = Settings.model_validate({**settings.model_dump(), "model": selected})
+                save_settings(settings)
+                payload = {"model": selected, "path": str(config_path()),
+                           "next_step": f"Install if needed: ollama pull {selected}"}
+            else:
+                payload = {"status": "Model selection cancelled; configuration unchanged."}
+            code = 0
         elif args.command == "doctor":
             if settings.model is None:
-                raise ValueError("No model selected. Run stagelens config --model NAME:TAG, or pass --model NAME:TAG.")
+                raise ValueError("No model selected. Run stagelens models, or pass --model NAME:TAG.")
             payload = check_model(settings.model, settings.context, settings.timeout)
             code = 1 if payload["rating"] == "cannot run this model" else 2 if payload["rating"] == "unknown" else 0
         else:

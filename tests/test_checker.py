@@ -133,11 +133,30 @@ class CLITests(unittest.TestCase):
             self.assertEqual(self.invoke("review", "--fast")[0], 0)
             code, report = self.invoke("review")
             self.assertEqual(code, 2)
-            self.assertIn("stagelens config", report["error"])
+            self.assertIn("stagelens models", report["error"])
             self.assertEqual(self.invoke("doctor")[0], 2)
 
+    def test_browser_selection_preserves_other_settings(self):
+        with contextlib.redirect_stdout(io.StringIO()), \
+                patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
+                patch("stagelens.tui.browse_models", return_value="new-model:tag"), \
+                patch("stagelens.cli.save_settings") as save:
+            self.assertEqual(checker.main(["models", "--query", "new-model"]), 0)
+        self.assertEqual(save.call_args.args[0].model, "new-model:tag")
+        self.assertEqual(save.call_args.args[0].timeout, 120.0)
 
+    def test_browser_cancellation_does_not_write_config(self):
+        with contextlib.redirect_stdout(io.StringIO()), \
+                patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
+                patch("stagelens.tui.browse_models", return_value=None), \
+                patch("stagelens.cli.save_settings") as save:
+            self.assertEqual(checker.main(["models"]), 0)
+        save.assert_not_called()
 
+    def test_browser_noninteractive_error_is_actionable(self):
+        with patch("sys.stdin.isatty", return_value=False), contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(checker.main(["models"]), 2)
+        self.assertIn("interactive terminal", output.getvalue())
 
 
 class ConfigurationTests(unittest.TestCase):

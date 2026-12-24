@@ -8,6 +8,7 @@ from pathlib import Path
 import psutil
 
 from .model import ModelError, client, show_model
+from .catalog import CatalogClient, CatalogError
 
 GIB = 1024 ** 3
 
@@ -93,6 +94,12 @@ def model_details(name: str, timeout: float) -> dict:
     except Exception:
         # A report is useful offline; expose uncertainty instead of pretending success.
         result["notes"].append("Ollama metadata unavailable; installed size/residency may be unknown.")
+    if not result["weights"]:
+        try:
+            result["weights"] = CatalogClient(timeout=min(timeout, 5)).model_size(name)
+            result["source"] = "live Ollama manifest"
+        except CatalogError as exc:
+            result["notes"].append(str(exc))
     return result
 
 
