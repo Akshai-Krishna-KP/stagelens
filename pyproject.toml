@@ -1,16 +1,25 @@
 [build-system]
-requires = ["setuptools>=61.0"]
-build-backend = "setuptools.build_meta"
+requires = ["uv_build>=0.14.0,<0.15.0"]
+build-backend = "uv_build"
 
 [project]
-name = "git-ai-check"
+name = "stagelens"
 version = "0.1.0"
+description = "Local code review for staged Git changes, powered by deterministic checks and Ollama"
+readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
     "ollama>=0.6.3",
-    "packaging>=26.3",
     "rich>=15.0.0",
 ]
 
-[tool.setuptools]
-py-modules = ["checker", "gitdiff", "model"]
+[project.scripts]
+stagelens = "stagelens.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/Akshai-Krishna-KP/stagelens"
+Repository = "https://github.com/Akshai-Krishna-KP/stagelens"
+Issues = "https://github.com/Akshai-Krishna-KP/stagelens/issues"
+
+[tool.uv.build-backend]
+source-include = ["tests/**"]

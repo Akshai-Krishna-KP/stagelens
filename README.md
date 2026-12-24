@@ -1,6 +1,6 @@
 <div align="center">
 
-# Git AI Checker
+# StageLens
 
 ### Local AI code reviews for your staged Git changes
 
@@ -15,7 +15,7 @@ Review staged diffs with Ollama before they become commits.
 
 ## About
 
-`git-ai-check` is a lightweight command-line code reviewer that checks **staged Git changes** using a locally running [Ollama](https://ollama.com/) model. It prints a concise summary and findings, then returns a failing exit status when critical issues are found.
+`stagelens` is a lightweight command-line code reviewer that checks **staged Git changes** using a locally running [Ollama](https://ollama.com/) model. It prints a concise summary and findings, then returns a failing exit status when critical issues are found.
 
 ```text
 Stage changes  →  Review with Ollama  →  See findings  →  Commit or fix
@@ -46,7 +46,7 @@ ollama serve
 
 ```bash
 git clone <repository-url>
-cd git-ai-check
+cd stagelens
 ```
 
 ### 3. Install dependencies
@@ -69,10 +69,10 @@ Stage the files you want reviewed, then run the checker from the project directo
 
 ```bash
 git add <files>
-python checker.py
+stagelens
 ```
 
-On first run, select an Ollama model from the interactive list. The checker downloads the selected model if needed and saves your choice to `~/.config/git-ai-checker/config.json`. The available models are:
+On first run, select an Ollama model from the interactive list. The checker downloads the selected model if needed and saves your choice to `~/.config/stagelenser/config.json`. The available models are:
 
 | Model | Notes |
 | --- | --- |
@@ -88,7 +88,7 @@ The repository does not install a hook automatically. To configure one manually,
 
 ```sh
 #!/bin/sh
-python /path/to/git-ai-check/checker.py
+python /path/to/stagelens/checker.py
 ```
 
 Replace the path with the location of this project, then make the hook executable:
