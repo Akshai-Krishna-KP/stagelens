@@ -57,6 +57,10 @@ uv run stagelens models
 uv run stagelens models --query coder
 ```
 
+The browser uses red accents and black contrast colors. Its main background
+uses the terminal's default background, preserving transparency when enabled
+in your terminal or compositor. StageLens does not set the terminal's opacity.
+
 The Textual TUI searches Ollama's live public catalog, including namespaced
 community models returned by the site. It does not bundle a model list.
 Type a query and press Enter; Tab moves to results, arrow keys navigate, and
