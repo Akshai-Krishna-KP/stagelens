@@ -12,6 +12,7 @@ from .config import Settings, config_path, load_settings, save_settings
 from .fastchecks import run_checks
 from .gitdiff import GitError, collect_staged
 from .hardware import GIB, check_model
+from .hooks import configure_hook
 from .model import review_code
 from .ollama import ModelError, OllamaClient
 from .schemas import Review
@@ -31,6 +32,14 @@ def parser() -> argparse.ArgumentParser:
     models = commands.add_parser("models", help="Search Ollama's live catalog in an interactive TUI")
     models.add_argument("--query", default="", help="Initial model search text")
     models.set_defaults(format="text", model=None, timeout=None, context=None)
+    hooks = commands.add_parser("hooks", help="Install or remove an automatic pre-commit review")
+    actions = hooks.add_subparsers(dest="action", required=True)
+    for action in ("install", "uninstall"):
+        command = actions.add_parser(action)
+        command.add_argument("--repo", default=".", help="Target repository or subdirectory (default: current)")
+        command.add_argument("--format", choices=("text", "json"), default="text")
+        if action == "install":
+            command.add_argument("--fast", action="store_true", help="Install local-only checks; no Ollama needed")
     defaults = Settings()
     for command in (review, configure, doctor):
         command.add_argument("--model", help="Ollama model tag (overrides saved model)")
@@ -126,6 +135,10 @@ def main(argv: list[str] | None = None) -> int:
         values = ["review"]
     args = parser().parse_args(values)
     try:
+        if args.command == "hooks":
+            payload = configure_hook(args.repo, args.action, fast=getattr(args, "fast", False))
+            emit(payload, args.format)
+            return 0
         saved = load_settings()
         overrides = {key: getattr(args, key) for key in ("model", "timeout", "context")
                      if getattr(args, key) is not None}

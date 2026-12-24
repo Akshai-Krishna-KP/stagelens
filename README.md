@@ -27,7 +27,8 @@ uv run stagelens --help
 ```
 
 Alternatively, `python -m pip install .` installs the `stagelens` command
-into your active Python environment. There is no automatic hook installation.
+into your active Python environment. Install an automatic commit check with
+`stagelens hooks install` in the repository you want to review.
 
 ## Quick start
 
@@ -217,17 +218,27 @@ keep conventional tests, linters, and human review in your workflow.
 
 ## Optional pre-commit hook
 
-After installing the command into an environment available to Git, create
-`.git/hooks/pre-commit` in the repository you want to review:
+Attach StageLens to a repository with one command:
 
-```sh
-#!/bin/sh
-exec /absolute/path/to/venv/bin/stagelens review
+```bash
+stagelens hooks install --repo /path/to/repository
+# Fast local checks only, without Ollama or a selected model:
+stagelens hooks install --repo /path/to/repository --fast
+# Remove the StageLens hook:
+stagelens hooks uninstall --repo /path/to/repository
 ```
 
-Make it executable with `chmod +x .git/hooks/pre-commit`. The hook reviews that
-repository's staged snapshot, including when invoked from a subdirectory.
-It does not stage files, modify source, or create commits.
+Omit `--repo` to target the current repository. Every `git commit` now reviews
+the staged snapshot and blocks on critical findings or review errors. The default
+hook uses your saved model settings; select and install a model first. `--fast`
+uses only local checks. Reinstalling updates a StageLens hook; existing hooks
+from other tools are preserved and require manual integration.
+
+Installation respects Git worktrees and `core.hooksPath` (a shared hooks path
+affects all repositories using it). The hook remembers the installing Python
+environment, so keep it installed and reinstall the hook if you move it.
+Git has no native post-stage hook; use `stagelens review` after `git add` for
+an immediate check. Hook installation does not modify your staged files.
 
 ## Development and tests
 
@@ -258,6 +269,7 @@ src/stagelens/
     tui.py                 # interactive model browser
     tui.tcss               # red, terminal-transparent TUI styles
     gitdiff.py             # staged Git snapshots
+    hooks.py               # automatic pre-commit integration
     fastchecks.py          # deterministic checks
     model.py               # local Ollama inference
     ollama.py              # shared HTTP transport and request-scoped metadata
